@@ -629,13 +629,21 @@ public final class ShulkerActions {
         };
     }
 
+    private boolean isAllowedContainerMaterial(Material material) {
+        if (material == null) return false;
+        return material == Material.CHEST
+                || material == Material.TRAPPED_CHEST
+                || material == Material.BARREL
+                || material.name().endsWith("COPPER_CHEST");
+    }
+
     public boolean isAllowedContainerInventory(Inventory inventory) {
         if (inventory == null) return false;
         Location location = this.getContainerAnchorLocation(inventory);
         if (location == null || location.getWorld() == null) return false;
 
         Material material = location.getBlock().getType();
-        if (material != Material.CHEST && material != Material.TRAPPED_CHEST && material != Material.BARREL) {
+        if (!this.isAllowedContainerMaterial(material)) {
             return false;
         }
 
@@ -806,8 +814,7 @@ public final class ShulkerActions {
     }
 
     private boolean isAllowedContainerBlock(Block block) {
-        Material material = block.getType();
-        return (material == Material.CHEST || material == Material.TRAPPED_CHEST || material == Material.BARREL)
+        return this.isAllowedContainerMaterial(block.getType())
                 && block.getState() instanceof Container;
     }
 
