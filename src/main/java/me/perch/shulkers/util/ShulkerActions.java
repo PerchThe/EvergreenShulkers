@@ -9,6 +9,7 @@ import org.bukkit.Chunk;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
+import org.bukkit.Registry;
 import org.bukkit.Sound;
 import org.bukkit.World;
 import org.bukkit.block.Block;
@@ -16,6 +17,7 @@ import org.bukkit.block.BlockState;
 import org.bukkit.block.Container;
 import org.bukkit.block.DoubleChest;
 import org.bukkit.block.ShulkerBox;
+import org.bukkit.block.TileState;
 import org.bukkit.entity.Player;
 import org.bukkit.event.inventory.InventoryType;
 import org.bukkit.inventory.Inventory;
@@ -37,15 +39,24 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
 public final class ShulkerActions {
+    public static final NamespacedKey EDITOR_ACTIVE_KEY = new NamespacedKey("evergreen", "editor_active");
+    private static final int MAX_MEMORY_COMPLETED_SESSIONS = 10_000;
+    private static final int MAX_PLAYER_PDC_COMPLETED_SESSIONS = 32;
+    private static final int MAX_CONTAINER_PDC_COMPLETED_SESSIONS = 16;
+
     private final NamespacedKey openShulkerKey;
     private final NamespacedKey openShulkerLocationKey;
     private final NamespacedKey legacyTimestampKey;
+    private final NamespacedKey completedSessionsKey;
 
     private final NamespacedKey placeholderKey;
     private final NamespacedKey recoveryItemKey;
@@ -60,6 +71,7 @@ public final class ShulkerActions {
     private final OpenShulker plugin;
     private final Map<UUID, OpenShulkerSession> sessionsByPlayer = new HashMap<>();
     private final Map<UUID, OpenShulkerSession> sessionsById = new HashMap<>();
+    private final Set<UUID> completedSessionIds = new LinkedHashSet<>();
     private final Set<UUID> warnedQuarantinedPlaceholders = new HashSet<>();
     private final BukkitTask watchdogTask;
 
@@ -68,6 +80,7 @@ public final class ShulkerActions {
         this.openShulkerKey = new NamespacedKey(plugin, "openshulker");
         this.openShulkerLocationKey = new NamespacedKey(plugin, "openshulkerlocation");
         this.legacyTimestampKey = new NamespacedKey(plugin, "openshulker_ts");
+        this.completedSessionsKey = new NamespacedKey(plugin, "completed_sessions");
 
         this.placeholderKey = new NamespacedKey(plugin, "session_placeholder");
         this.recoveryItemKey = new NamespacedKey(plugin, "session_recovery_item");
@@ -92,6 +105,14 @@ public final class ShulkerActions {
         );
     }
 
+    public boolean isPlayerInExternalEditor(Player player) {
+        if (player == null) return false;
+        if (player.getPersistentDataContainer().has(EDITOR_ACTIVE_KEY, PersistentDataType.STRING)) {
+            return true;
+        }
+        return player.hasMetadata("evergreen_editor_active");
+    }
+
     public boolean AttemptToOpenShulkerBox(
             Player player,
             Inventory sourceInventory,
@@ -100,6 +121,7 @@ public final class ShulkerActions {
     ) {
         this.requirePrimaryThread();
         if (!player.hasPermission("openshulker.use")) return false;
+        if (this.isPlayerInExternalEditor(player)) return false;
         if (this.sessionsByPlayer.containsKey(player.getUniqueId())) return false;
         if (sourceInventory == null || sourceSlot < 0 || sourceSlot >= sourceInventory.getSize()) return false;
 
@@ -165,7 +187,7 @@ public final class ShulkerActions {
         OpenShulkerSession session = this.sessionsById.get(sessionId);
         if (!this.isCurrentSession(player, session) || session.isFinished()) return;
 
-        if (!player.isOnline()) {
+        if (!player.isOnline() || this.isPlayerInExternalEditor(player)) {
             this.finishSession(session, player, false, false, false);
             return;
         }
@@ -219,7 +241,7 @@ public final class ShulkerActions {
         OpenShulkerSession session = this.sessionsById.get(sessionId);
         if (!this.isCurrentSession(player, session) || session.isFinished()) return;
 
-        if (!player.isOnline()) {
+        if (!player.isOnline() || this.isPlayerInExternalEditor(player)) {
             this.finishSession(session, player, false, false, false);
             return;
         }
@@ -291,6 +313,7 @@ public final class ShulkerActions {
             OpenShulkerSession.SourceType nextSourceType
     ) {
         if (!player.hasPermission("openshulker.use")) return false;
+        if (this.isPlayerInExternalEditor(player)) return false;
 
         OpenShulkerSession current = this.sessionsByPlayer.get(player.getUniqueId());
         if (current == null || current.isFinished() || current.isFinishing() || !current.isOpened()) return false;
@@ -396,7 +419,15 @@ public final class ShulkerActions {
                 ItemStack finalItem = session.getHeldShulker();
                 this.clearLegacyItemFlag(finalItem);
                 restored = this.restoreHeldShulker(session, player, finalItem);
-                if (restored) session.setFinalSourceItem(finalItem);
+                if (restored) {
+                    session.setFinalSourceItem(finalItem);
+                    this.recordCompletedSession(
+                            session.getSessionId(),
+                            session.getSourceType(),
+                            session.getSourceLocation(),
+                            player
+                    );
+                }
             }
 
             if (session.isOpened() && player != null) {
@@ -410,7 +441,15 @@ public final class ShulkerActions {
 
             if (session.isSourceLocked() && !restored) {
                 restored = this.emergencyReturnHeldShulker(session, player, session.getHeldShulker());
-                if (restored) session.setFinalSourceItem(session.getHeldShulker());
+                if (restored) {
+                    session.setFinalSourceItem(session.getHeldShulker());
+                    this.recordCompletedSession(
+                            session.getSessionId(),
+                            session.getSourceType(),
+                            session.getSourceLocation(),
+                            player
+                    );
+                }
             }
         } finally {
             this.removeContainerChunkTickets(session);
@@ -556,6 +595,11 @@ public final class ShulkerActions {
             Player player = Bukkit.getPlayer(session.getPlayerId());
             if (player == null || !player.isOnline()) continue;
 
+            if (this.isPlayerInExternalEditor(player)) {
+                this.finishSession(session, player, true, false, true);
+                continue;
+            }
+
             if (session.isSourceLocked() && this.resolvePlaceholder(session, player) == null) {
                 this.plugin.getLogger().severe(
                         "Source placeholder disappeared for shulker session " + session.getSessionId() + "."
@@ -665,31 +709,72 @@ public final class ShulkerActions {
         return null;
     }
 
+    private boolean isSameSessionInventory(OpenShulkerSession session, Inventory inventory, Player player) {
+        if (session == null || inventory == null) return false;
+        if (session.getSourceType() == OpenShulkerSession.SourceType.PLAYER_INVENTORY) {
+            return player != null && session.getPlayerId().equals(player.getUniqueId())
+                    && inventory.equals(player.getInventory());
+        }
+        if (session.getSourceType() == OpenShulkerSession.SourceType.ENDER_CHEST) {
+            return player != null && session.getPlayerId().equals(player.getUniqueId())
+                    && inventory.equals(player.getEnderChest());
+        }
+
+        Location sessionLoc = session.getSourceLocation();
+        Location invLoc = this.getContainerAnchorLocation(inventory);
+        if (sessionLoc == null || invLoc == null || sessionLoc.getWorld() == null || invLoc.getWorld() == null) {
+            return false;
+        }
+        if (sameBlockLocation(sessionLoc, invLoc)) return true;
+
+        InventoryHolder holder = inventory.getHolder();
+        if (holder instanceof DoubleChest doubleChest) {
+            if (doubleChest.getLeftSide() instanceof Container left && sameBlockLocation(sessionLoc, left.getLocation())) {
+                return true;
+            }
+            if (doubleChest.getRightSide() instanceof Container right && sameBlockLocation(sessionLoc, right.getLocation())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean sameBlockLocation(Location a, Location b) {
+        if (a == null || b == null || a.getWorld() == null || b.getWorld() == null) return false;
+        return a.getWorld().getUID().equals(b.getWorld().getUID())
+                && a.getBlockX() == b.getBlockX()
+                && a.getBlockY() == b.getBlockY()
+                && a.getBlockZ() == b.getBlockZ();
+    }
+
     public boolean isSessionSourceSlot(OpenShulkerSession session, Inventory inventory, int slot) {
         if (session == null || inventory == null) return false;
         Player player = Bukkit.getPlayer(session.getPlayerId());
-        Inventory resolved = this.resolveSourceInventory(session, player);
-        return resolved == inventory && session.getPlaceholderSlot() == slot;
+        return this.isSameSessionInventory(session, inventory, player) && session.getPlaceholderSlot() == slot;
     }
 
     public boolean hasActiveSessionForInventory(Inventory inventory) {
         if (inventory == null) return false;
         for (OpenShulkerSession session : this.sessionsById.values()) {
             Player player = Bukkit.getPlayer(session.getPlayerId());
-            if (this.resolveSourceInventory(session, player) == inventory) return true;
+            if (this.isSameSessionInventory(session, inventory, player)) return true;
         }
         return false;
     }
 
     public boolean hasActiveContainerAt(Block block) {
         if (block == null) return false;
+        Location blockLoc = block.getLocation();
+        Location anchorLoc = null;
+        if (block.getState() instanceof Container container) {
+            anchorLoc = this.getContainerAnchorLocation(container.getInventory());
+        }
         for (OpenShulkerSession session : this.sessionsById.values()) {
             if (session.getSourceType() != OpenShulkerSession.SourceType.CONTAINER) continue;
             Location location = session.getSourceLocation();
-            if (location == null || location.getWorld() != block.getWorld()) continue;
-            if (location.getBlockX() == block.getX()
-                    && location.getBlockY() == block.getY()
-                    && location.getBlockZ() == block.getZ()) return true;
+            if (sameBlockLocation(location, blockLoc) || sameBlockLocation(location, anchorLoc)) {
+                return true;
+            }
         }
         return false;
     }
@@ -717,6 +802,16 @@ public final class ShulkerActions {
         ItemStack item = inventory.getItem(slot);
         UUID sessionId = this.readPlaceholderSessionId(item);
         if (sessionId == null || this.sessionsById.containsKey(sessionId)) return false;
+
+        if (this.isSessionAlreadyCompleted(sessionId, inventory, viewer)) {
+            inventory.setItem(slot, null);
+            this.plugin.getLogger().warning(
+                    "Removed stale duplicate shulker placeholder for already-completed session " + sessionId
+                            + " at slot " + slot + " to prevent duplication."
+            );
+            return false;
+        }
+
         if (!this.placeholderMatchesOrigin(item, inventory, slot, viewer)) {
             this.warnQuarantinedPlaceholder(sessionId, inventory, slot);
             return false;
@@ -728,8 +823,106 @@ public final class ShulkerActions {
             return false;
         }
         this.clearLegacyItemFlag(recovered);
+
+        OpenShulkerSession.SourceType sourceType = this.classifySource(viewer, inventory);
+        Location containerLoc = sourceType == OpenShulkerSession.SourceType.CONTAINER
+                ? this.getContainerAnchorLocation(inventory)
+                : null;
+        this.recordCompletedSession(sessionId, sourceType, containerLoc, viewer);
+
         inventory.setItem(slot, recovered);
         return true;
+    }
+
+    private void recordCompletedSession(
+            UUID sessionId,
+            OpenShulkerSession.SourceType sourceType,
+            Location containerLocation,
+            Player player
+    ) {
+        if (sessionId == null) return;
+        this.completedSessionIds.remove(sessionId);
+        this.completedSessionIds.add(sessionId);
+        while (this.completedSessionIds.size() > MAX_MEMORY_COMPLETED_SESSIONS) {
+            Iterator<UUID> it = this.completedSessionIds.iterator();
+            if (!it.hasNext()) break;
+            it.next();
+            it.remove();
+        }
+
+        if (player != null) {
+            this.appendCompletedSessionToPdc(
+                    player.getPersistentDataContainer(),
+                    sessionId,
+                    MAX_PLAYER_PDC_COMPLETED_SESSIONS
+            );
+        }
+
+        if (sourceType == OpenShulkerSession.SourceType.CONTAINER
+                && containerLocation != null
+                && containerLocation.getWorld() != null
+                && containerLocation.getWorld().isChunkLoaded(
+                        containerLocation.getBlockX() >> 4,
+                        containerLocation.getBlockZ() >> 4)) {
+            BlockState state = containerLocation.getBlock().getState();
+            if (state instanceof TileState tileState) {
+                this.appendCompletedSessionToPdc(
+                        tileState.getPersistentDataContainer(),
+                        sessionId,
+                        MAX_CONTAINER_PDC_COMPLETED_SESSIONS
+                );
+                tileState.update(false, false);
+            }
+        }
+    }
+
+    private boolean isSessionAlreadyCompleted(UUID sessionId, Inventory inventory, Player viewer) {
+        if (sessionId == null) return false;
+        if (this.completedSessionIds.contains(sessionId)) return true;
+
+        String target = sessionId.toString();
+        if (viewer != null && this.pdcContainsSession(viewer.getPersistentDataContainer(), target)) {
+            return true;
+        }
+
+        Location containerLoc = this.getContainerAnchorLocation(inventory);
+        if (containerLoc != null && containerLoc.getWorld() != null
+                && containerLoc.getWorld().isChunkLoaded(
+                        containerLoc.getBlockX() >> 4,
+                        containerLoc.getBlockZ() >> 4)) {
+            BlockState state = containerLoc.getBlock().getState();
+            if (state instanceof TileState tileState
+                    && this.pdcContainsSession(tileState.getPersistentDataContainer(), target)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void appendCompletedSessionToPdc(PersistentDataContainer pdc, UUID sessionId, int maxEntries) {
+        String existing = pdc.get(this.completedSessionsKey, PersistentDataType.STRING);
+        List<String> entries = new ArrayList<>();
+        if (existing != null && !existing.isEmpty()) {
+            for (String part : existing.split(",")) {
+                if (!part.isEmpty() && !part.equals(sessionId.toString())) {
+                    entries.add(part);
+                }
+            }
+        }
+        entries.add(sessionId.toString());
+        while (entries.size() > maxEntries) {
+            entries.remove(0);
+        }
+        pdc.set(this.completedSessionsKey, PersistentDataType.STRING, String.join(",", entries));
+    }
+
+    private boolean pdcContainsSession(PersistentDataContainer pdc, String sessionIdStr) {
+        String existing = pdc.get(this.completedSessionsKey, PersistentDataType.STRING);
+        if (existing == null || existing.isEmpty()) return false;
+        for (String part : existing.split(",")) {
+            if (part.equals(sessionIdStr)) return true;
+        }
+        return false;
     }
 
     public void restoreOrphanPlaceholders(Inventory inventory, Player viewer) {
@@ -1100,13 +1293,33 @@ public final class ShulkerActions {
         return copy;
     }
 
-    private void playConfiguredSound(Player player, String configPath, Sound fallback) {
-        String configured = this.plugin.getConfig().getString(configPath, fallback.name());
-        try {
-            player.playSound(player.getLocation(), Sound.valueOf(configured), 0.08F, 1.0F);
-        } catch (IllegalArgumentException ignored) {
-            player.playSound(player.getLocation(), fallback, 0.08F, 1.0F);
+    public static Sound resolveSound(String configured, Sound fallback) {
+        if (configured == null || configured.isBlank()) return fallback;
+        String trimmed = configured.trim();
+        String normalizedKey = trimmed.toLowerCase(Locale.ROOT);
+        NamespacedKey key = NamespacedKey.fromString(normalizedKey.contains(":") ? normalizedKey : "minecraft:" + normalizedKey);
+        if (key != null) {
+            Sound exact = Registry.SOUNDS.get(key);
+            if (exact != null) return exact;
         }
+        String dotted = normalizedKey.replace('_', '.');
+        NamespacedKey dottedKey = NamespacedKey.fromString(dotted.contains(":") ? dotted : "minecraft:" + dotted);
+        if (dottedKey != null) {
+            Sound byDotted = Registry.SOUNDS.get(dottedKey);
+            if (byDotted != null) return byDotted;
+        }
+        for (Sound candidate : Registry.SOUNDS) {
+            if (candidate.getKey().getKey().replace('.', '_').equalsIgnoreCase(trimmed)) {
+                return candidate;
+            }
+        }
+        return fallback;
+    }
+
+    private void playConfiguredSound(Player player, String configPath, Sound fallback) {
+        String configured = this.plugin.getConfig().getString(configPath, fallback.getKey().getKey());
+        Sound resolved = resolveSound(configured, fallback);
+        player.playSound(player.getLocation(), resolved, 0.08F, 1.0F);
     }
 
     private void requirePrimaryThread() {

@@ -3,6 +3,7 @@ version: '2.0.0'
 main: me.perch.shulkers.OpenShulker
 api-version: 1.14
 authors: [KayaLambrex, Dypel]
+softdepend: [QuickShop-Hikari]
 
 commands:
   openshulker:

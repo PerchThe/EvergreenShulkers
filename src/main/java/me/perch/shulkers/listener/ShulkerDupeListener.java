@@ -72,17 +72,6 @@ public final class ShulkerDupeListener implements Listener {
         event.setCancelled(true);
     }
 
-    @EventHandler(priority = EventPriority.LOWEST)
-    public void onShulkerOnShulkerShopCreate(PlayerInteractEvent event) {
-        if (event.getAction() != org.bukkit.event.block.Action.LEFT_CLICK_BLOCK) return;
-        Block clicked = event.getClickedBlock();
-        if (clicked == null || !clicked.getType().name().endsWith("SHULKER_BOX")) return;
-        ItemStack hand = event.getItem();
-        if (hand == null || !hand.getType().name().endsWith("SHULKER_BOX")) return;
-        event.setCancelled(true);
-        event.getPlayer().sendMessage("§cYou cannot create a shulker shop on a shulker box!");
-    }
-
     @EventHandler(ignoreCancelled = true)
     public void onPlayerInteractAtEntity(PlayerInteractAtEntityEvent event) {
         cancelIfVirtualShulkerOpen(event, event.getPlayer());
