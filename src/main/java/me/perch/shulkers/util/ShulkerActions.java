@@ -37,6 +37,7 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -52,6 +53,26 @@ public final class ShulkerActions {
     private static final int MAX_MEMORY_COMPLETED_SESSIONS = 10_000;
     private static final int MAX_PLAYER_PDC_COMPLETED_SESSIONS = 32;
     private static final int MAX_CONTAINER_PDC_COMPLETED_SESSIONS = 16;
+    private static final Set<Material> PLACEHOLDER_MATERIALS = EnumSet.of(
+            Material.BARRIER,
+            Material.TERRACOTTA,
+            Material.WHITE_TERRACOTTA,
+            Material.ORANGE_TERRACOTTA,
+            Material.MAGENTA_TERRACOTTA,
+            Material.LIGHT_BLUE_TERRACOTTA,
+            Material.YELLOW_TERRACOTTA,
+            Material.LIME_TERRACOTTA,
+            Material.PINK_TERRACOTTA,
+            Material.GRAY_TERRACOTTA,
+            Material.LIGHT_GRAY_TERRACOTTA,
+            Material.CYAN_TERRACOTTA,
+            Material.PURPLE_TERRACOTTA,
+            Material.BLUE_TERRACOTTA,
+            Material.BROWN_TERRACOTTA,
+            Material.GREEN_TERRACOTTA,
+            Material.RED_TERRACOTTA,
+            Material.BLACK_TERRACOTTA
+    );
 
     private final NamespacedKey openShulkerKey;
     private final NamespacedKey openShulkerLocationKey;
@@ -788,9 +809,33 @@ public final class ShulkerActions {
     }
 
     public boolean isSessionPlaceholder(ItemStack item) {
-        if (item == null || item.getType() != Material.BARRIER || !item.hasItemMeta()) return false;
+        if (item == null || !PLACEHOLDER_MATERIALS.contains(item.getType()) || !item.hasItemMeta()) return false;
         ItemMeta meta = item.getItemMeta();
         return meta != null && meta.getPersistentDataContainer().has(this.placeholderKey, PersistentDataType.BYTE);
+    }
+
+    private static Material placeholderMaterialForShulker(Material shulkerType) {
+        if (shulkerType == null) return Material.PURPLE_TERRACOTTA;
+        return switch (shulkerType) {
+            case WHITE_SHULKER_BOX -> Material.WHITE_TERRACOTTA;
+            case ORANGE_SHULKER_BOX -> Material.ORANGE_TERRACOTTA;
+            case MAGENTA_SHULKER_BOX -> Material.MAGENTA_TERRACOTTA;
+            case LIGHT_BLUE_SHULKER_BOX -> Material.LIGHT_BLUE_TERRACOTTA;
+            case YELLOW_SHULKER_BOX -> Material.YELLOW_TERRACOTTA;
+            case LIME_SHULKER_BOX -> Material.LIME_TERRACOTTA;
+            case PINK_SHULKER_BOX -> Material.PINK_TERRACOTTA;
+            case GRAY_SHULKER_BOX -> Material.GRAY_TERRACOTTA;
+            case LIGHT_GRAY_SHULKER_BOX -> Material.LIGHT_GRAY_TERRACOTTA;
+            case CYAN_SHULKER_BOX -> Material.CYAN_TERRACOTTA;
+            case PURPLE_SHULKER_BOX -> Material.PURPLE_TERRACOTTA;
+            case BLUE_SHULKER_BOX -> Material.BLUE_TERRACOTTA;
+            case BROWN_SHULKER_BOX -> Material.BROWN_TERRACOTTA;
+            case GREEN_SHULKER_BOX -> Material.GREEN_TERRACOTTA;
+            case RED_SHULKER_BOX -> Material.RED_TERRACOTTA;
+            case BLACK_SHULKER_BOX -> Material.BLACK_TERRACOTTA;
+            // Undyed shulker box is naturally purple
+            default -> Material.PURPLE_TERRACOTTA;
+        };
     }
 
     public boolean isPlaceholderForSession(ItemStack item, UUID sessionId) {
@@ -1050,10 +1095,11 @@ public final class ShulkerActions {
     }
 
     private ItemStack createPlaceholder(OpenShulkerSession session) {
-        byte[] serialized = this.serializeItem(session.getHeldShulker());
+        ItemStack held = session.getHeldShulker();
+        byte[] serialized = this.serializeItem(held);
         if (serialized == null) return null;
 
-        ItemStack placeholder = new ItemStack(Material.BARRIER);
+        ItemStack placeholder = new ItemStack(placeholderMaterialForShulker(held == null ? null : held.getType()));
         ItemMeta meta = placeholder.getItemMeta();
         if (meta == null) return null;
 
@@ -1146,7 +1192,7 @@ public final class ShulkerActions {
         if (!this.warnedQuarantinedPlaceholders.add(sessionId)) return;
         this.plugin.getLogger().severe(
                 "Found orphan shulker placeholder " + sessionId + " outside its recorded source slot "
-                        + slot + ". It was quarantined as a barrier instead of being restored to prevent duplication."
+                        + slot + ". It was quarantined as a placeholder instead of being restored to prevent duplication."
         );
     }
 

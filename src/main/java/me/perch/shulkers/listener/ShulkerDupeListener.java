@@ -51,7 +51,7 @@ public final class ShulkerDupeListener implements Listener {
         return true;
     }
 
-    @EventHandler(ignoreCancelled = true)
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
     public void onBlockPlace(BlockPlaceEvent event) {
         if (this.actions.isSessionPlaceholder(event.getItemInHand())) {
             event.setCancelled(true);
@@ -128,7 +128,7 @@ public final class ShulkerDupeListener implements Listener {
         removeProtectedContainers(event.blockList());
     }
 
-    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    @EventHandler(priority = EventPriority.LOWEST)
     public void onPlaceholderUse(PlayerInteractEvent event) {
         if (!this.actions.isSessionPlaceholder(event.getItem())) return;
         event.setCancelled(true);
